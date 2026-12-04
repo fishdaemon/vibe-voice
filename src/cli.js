@@ -214,6 +214,59 @@ function cmdUrl(args) {
   console.log(info.phoneUrl || `http://localhost:${info.port}/`);
 }
 
+// Checks the setup and says, in plain words, what is missing and who has to do it.
+function cmdDoctor() {
+  const ok = (m) => console.log(`  ✓ ${m}`);
+  const bad = (m) => console.log(`  ✗ ${m}`);
+  let problems = 0;
+  const major = Number(process.versions.node.split('.')[0]);
+  if (major >= 18) ok(`Node ${process.versions.node}`);
+  else (problems++, bad(`Node ${process.versions.node} is too old; install Node 18 or newer.`));
+
+  const skill = path.join(os.homedir(), '.claude', 'skills', 'vibe-test', 'SKILL.md');
+  if (fs.existsSync(skill)) ok('The "vibe test" skill is installed');
+  else (problems++, bad('The skill is missing. Fix: vibe-voice install-skill'));
+
+  const bin = process.env.VIBE_VOICE_TAILSCALE || 'tailscale';
+  const run = (a) => execFileSync(bin, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000 });
+  let status = null;
+  try {
+    status = JSON.parse(run(['status', '--json']));
+  } catch (e) {
+    problems++;
+    if (e.code === 'ENOENT') {
+      bad('Tailscale is not installed on this machine (needed to open the app on your phone).');
+      console.log('      Claude can install it on Linux: curl -fsSL https://tailscale.com/install.sh | sh  (needs sudo)');
+      console.log('      Mac/Windows: install it from https://tailscale.com/download');
+      console.log('      Then YOU log in once: sudo tailscale up   (opens a login link)');
+      console.log('      In a container? Skip this: run Tailscale on the host instead, see the README.');
+    } else {
+      bad('Tailscale is installed but not running or not logged in. YOU run once: sudo tailscale up');
+    }
+  }
+  if (status) {
+    const dns = String(status?.Self?.DNSName || '').replace(/\.$/, '');
+    if (status.BackendState && status.BackendState !== 'Running') {
+      problems++;
+      bad(`Tailscale is ${status.BackendState}. YOU run once: sudo tailscale up`);
+    } else if (!dns) {
+      problems++;
+      bad('Tailscale has no name for this machine yet. YOU run once: sudo tailscale up');
+    } else {
+      ok(`Tailscale is up as ${dns}`);
+      if (status.CertDomains && status.CertDomains.length) ok('HTTPS is enabled for your tailnet (the phone mic will work)');
+      else {
+        problems++;
+        bad('HTTPS is off for your tailnet, so the phone mic won\'t work.');
+        console.log('      YOU turn it on: https://login.tailscale.com/admin/dns  →  HTTPS Certificates  →  Enable');
+      }
+      console.log('      On your phone: install the Tailscale app and log in with the same account.');
+    }
+  }
+  console.log(problems ? `\n  ${problems} thing(s) to fix.` : '\n  All set. Say "vibe test" in Claude Code.');
+  process.exit(problems ? 1 : 0);
+}
+
 function cmdInstallSkill(args) {
   const src = path.join(here, '..', 'skills', 'vibe-test');
   const destRoot = args.project ? path.resolve('.claude', 'skills') : path.join(os.homedir(), '.claude', 'skills');
@@ -237,6 +290,7 @@ function help() {
   vibe-voice fixed "<what changed>" Tell the browser it's fixed; it reloads
   vibe-voice working "<message>"    Show a status message in the browser
   vibe-voice stop                   End the session in the browser
+  vibe-voice doctor                 Check the setup and say what's missing
   vibe-voice install-skill          Install the Claude Code skill (add --project for ./.claude)
 `);
 }
@@ -258,6 +312,9 @@ switch (cmd) {
     break;
   case 'stop':
     await cmdStatus(args, 'stopped');
+    break;
+  case 'doctor':
+    cmdDoctor();
     break;
   case 'url':
     cmdUrl(args);

@@ -18,15 +18,17 @@ keep going. Rinse and repeat.
 
 ## Install
 
-```bash
-cd ~/src/vibe-voice
-npm install
-npm link                    # puts `vibe-voice` on your PATH
-vibe-voice install-skill    # installs the "vibe test" skill into ~/.claude/skills
-```
+Paste this to Claude Code on your computer:
 
-Then in Claude Code, in any project: **"vibe test"**. The skill starts your dev server,
-starts vibe-voice in front of it, gives you the URL, and runs the loop.
+> Install vibe-voice: follow INSTALL.md in https://github.com/fishdaemon/vibe-voice
+
+Claude clones it, installs the command and the skill, then runs `vibe-voice doctor` and
+either fixes what's missing (like installing Tailscale) or tells you the one thing only you
+can do (log in to Tailscale, turn on HTTPS in its admin console).
+
+By hand: `npm install && npm link && vibe-voice install-skill && vibe-voice doctor`.
+
+Then in Claude Code, in any project: **"vibe test"**.
 
 ## Use it by hand
 

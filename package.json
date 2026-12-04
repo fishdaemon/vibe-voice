@@ -9,7 +9,8 @@
   "files": [
     "src",
     "skills",
-    "README.md"
+    "README.md",
+    "INSTALL.md"
   ],
   "scripts": {
     "test": "node --test test/*.test.js"
