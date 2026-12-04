@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+// vibe-voice CLI
+//
+//   vibe-voice start --target http://localhost:5173   proxy your dev server and record it
+//   vibe-voice start --dir ./dist                      or serve a folder of static files
+//   vibe-voice wait                                     block until the user sends feedback, print it
+//   vibe-voice fixed "Made the button blue"             tell the browser it's fixed; it reloads
+//   vibe-voice working "Looking at the layout…"         show a status in the browser
+//   vibe-voice stop                                     tell the browser the session is over
+//   vibe-voice install-skill                            install the "vibe test" Claude Code skill
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_PORT = 4400;
+
+function parseArgs(argv) {
+  const args = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const [k, v] = a.slice(2).split('=', 2);
+      if (v !== undefined) args[k] = v;
+      else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) args[k] = argv[++i];
+      else args[k] = true;
+    } else args._.push(a);
+  }
+  return args;
+}
+
+function dataDir(args) {
+  return path.resolve(args['data-dir'] || process.env.VIBE_VOICE_DIR || '.vibe-voice');
+}
+
+function serverInfo(args) {
+  if (args.port) return { port: Number(args.port) };
+  if (process.env.VIBE_VOICE_PORT) return { port: Number(process.env.VIBE_VOICE_PORT) };
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dataDir(args), 'server.json'), 'utf8'));
+  } catch {
+    return { port: DEFAULT_PORT };
+  }
+}
+
+function base(args) {
+  return `http://127.0.0.1:${serverInfo(args).port}/__vibe`;
+}
+
+function lanAddresses() {
+  const out = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const ni of list || []) {
+      if (ni.family === 'IPv4' && !ni.internal) out.push(ni.address);
+    }
+  }
+  return out;
+}
+
+async function cmdStart(args) {
+  const { startServer } = await import('./server.js');
+  const target = args.target || args._[1];
+  const dir = args.dir;
+  if (!target && !dir) {
+    console.error('Usage: vibe-voice start --target http://localhost:5173   (or --dir ./public)');
+    process.exit(1);
+  }
+  const port = Number(args.port || process.env.VIBE_VOICE_PORT || DEFAULT_PORT);
+  const dd = dataDir(args);
+  fs.mkdirSync(dd, { recursive: true });
+  // Keep screenshots and transcripts out of git.
+  const gi = path.join(dd, '.gitignore');
+  if (!fs.existsSync(gi)) fs.writeFileSync(gi, '*\n');
+
+  const server = await startServer({
+    target: target && !/^https?:\/\//.test(target) ? `http://${target}` : target,
+    dir,
+    port,
+    host: args.host || '0.0.0.0',
+    dataDir: dd,
+    interval: args.interval ? Number(args.interval) * 1000 : undefined,
+    keep: args.keep ? Number(args.keep) : undefined,
+    send: args.send ? Number(args.send) : undefined,
+    key: args.key,
+  });
+  const actualPort = server.address().port;
+  fs.writeFileSync(path.join(dd, 'server.json'), JSON.stringify({ port: actualPort, pid: process.pid, target: target || null, dir: dir || null }, null, 2));
+
+  console.log('');
+  console.log('  vibe-voice is recording ' + (target ? target : path.resolve(dir)));
+  console.log('');
+  console.log(`  Open:   http://localhost:${actualPort}/`);
+  for (const ip of lanAddresses()) console.log(`  Phone:  http://${ip}:${actualPort}/   (same wifi)`);
+  console.log('');
+  console.log(`  Press ${args.key || 'Space'} (or tap 🎤 on a phone) to pause and say what's wrong.`);
+  console.log(`  Feedback lands in ${path.join(dd, 'rounds')}`);
+  console.log('');
+
+  const shutdown = () => {
+    try {
+      fs.unlinkSync(path.join(dd, 'server.json'));
+    } catch {}
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+async function cmdWait(args) {
+  const total = Number(args.timeout || 540) * 1000; // stays under Claude Code's 10 min Bash cap
+  const deadline = Date.now() + total;
+  const url = base(args);
+  let warned = false;
+  while (Date.now() < deadline) {
+    const slice = Math.min(60000, Math.max(1000, deadline - Date.now()));
+    try {
+      const r = await fetch(`${url}/next?timeout=${slice}`);
+      const j = await r.json();
+      if (j.round) {
+        process.stdout.write(j.markdown);
+        process.stdout.write(
+          '\nWhen you have fixed it, run: vibe-voice fixed "<one short line about what changed>"\n' +
+            'Then run vibe-voice wait again for the next round.\n',
+        );
+        return;
+      }
+    } catch (e) {
+      if (!warned) {
+        console.error(`[vibe-voice] can't reach the server at ${url} (${e.cause?.code || e.message}). Is "vibe-voice start" running? Retrying…`);
+        warned = true;
+      }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+  console.log('No feedback yet. The user is still testing. Run `vibe-voice wait` again to keep listening.');
+  process.exit(2);
+}
+
+async function cmdStatus(args, state) {
+  const message = args._.slice(1).join(' ');
+  try {
+    const r = await fetch(`${base(args)}/status`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ state, message }),
+    });
+    const j = await r.json();
+    console.log(`[vibe-voice] browser told: ${j.state}${j.message ? ` (${j.message})` : ''}`);
+  } catch (e) {
+    console.error(`[vibe-voice] can't reach the server: ${e.cause?.code || e.message}`);
+    process.exit(1);
+  }
+}
+
+function cmdInstallSkill(args) {
+  const src = path.join(here, '..', 'skills', 'vibe-test');
+  const destRoot = args.project ? path.resolve('.claude', 'skills') : path.join(os.homedir(), '.claude', 'skills');
+  const dest = path.join(destRoot, 'vibe-test');
+  fs.mkdirSync(dest, { recursive: true });
+  for (const f of fs.readdirSync(src)) fs.copyFileSync(path.join(src, f), path.join(dest, f));
+  console.log(`Installed the vibe-test skill to ${dest}`);
+  console.log('In Claude Code, just say "vibe test".');
+}
+
+function help() {
+  console.log(`vibe-voice: say "vibe test", use your app, press space, say what's wrong.
+
+  vibe-voice start --target <url>   Record your running dev server (e.g. http://localhost:5173)
+  vibe-voice start --dir <folder>   Or serve and record a folder of static files
+      --port 4400   --key Space   --interval 5 (seconds)   --keep 12   --send 6
+  vibe-voice wait                   Wait for the next piece of feedback and print it
+  vibe-voice fixed "<what changed>" Tell the browser it's fixed; it reloads
+  vibe-voice working "<message>"    Show a status message in the browser
+  vibe-voice stop                   End the session in the browser
+  vibe-voice install-skill          Install the Claude Code skill (add --project for ./.claude)
+`);
+}
+
+const args = parseArgs(process.argv.slice(2));
+const cmd = args._[0];
+switch (cmd) {
+  case 'start':
+    await cmdStart(args);
+    break;
+  case 'wait':
+    await cmdWait(args);
+    break;
+  case 'fixed':
+    await cmdStatus(args, 'fixed');
+    break;
+  case 'working':
+    await cmdStatus(args, 'working');
+    break;
+  case 'stop':
+    await cmdStatus(args, 'stopped');
+    break;
+  case 'install-skill':
+    cmdInstallSkill(args);
+    break;
+  default:
+    help();
+    process.exit(cmd ? 1 : 0);
+}
