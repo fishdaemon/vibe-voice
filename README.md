@@ -56,12 +56,33 @@ kept, `--send 6` sent by default (you can tap thumbnails to add or drop some).
 - After sending you can keep testing; more feedback queues up and the agent takes it in
   order.
 
-## Phones
+## On your phone, from anywhere (Tailscale)
 
-Open the Phone URL on the same wifi and tap **🎤 Talk**. Browsers only allow the
-microphone on https or localhost, so over plain `http://192.168…` tap the text box and use
-your keyboard's dictation button instead (works on iOS and Android). For in-page voice on a
-phone, put it behind https, e.g. `tailscale serve 4400` or a tunnel.
+Run Claude Code on your computer (or in a container on it), drive it from your phone with
+Remote Control, and say "vibe test". Claude posts a link in the chat. Tap it: your app
+opens in the phone's browser with a 🎤 Talk button. Nothing to install beyond Tailscale.
+
+```bash
+vibe-voice start --tailscale --target http://localhost:5173
+#  Phone:  https://my-pc.tail1234.ts.net/   (https, the mic works)
+```
+
+`--tailscale` runs `tailscale serve --bg --https=443 4400`, so the app is on your tailnet
+over https (browsers only allow the mic on https), and turns it off again when vibe-voice
+stops. It needs HTTPS certificates enabled for your tailnet in the Tailscale admin console.
+
+**In a container?** If Tailscale runs on the host, publish port 4400 from the container
+and run on the host:
+
+```bash
+tailscale serve --bg --https=443 4400
+```
+
+Then start vibe-voice with `--public-url https://<host>.<tailnet>.ts.net` so the link it
+prints (and Claude posts) is the right one.
+
+Without https (plain `http://<ip>:4400` on the same wifi) everything works except the
+in-page mic: tap the text box and use your keyboard's dictation button instead.
 
 ## How it works
 

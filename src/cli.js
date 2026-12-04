@@ -3,6 +3,8 @@
 //
 //   vibe-voice start --target http://localhost:5173   proxy your dev server and record it
 //   vibe-voice start --dir ./dist                      or serve a folder of static files
+//   vibe-voice start --tailscale ...                    + an https link on your tailnet for your phone
+//   vibe-voice url                                      print the link to open
 //   vibe-voice wait                                     block until the user sends feedback, print it
 //   vibe-voice fixed "Made the button blue"             tell the browser it's fixed; it reloads
 //   vibe-voice working "Looking at the layout…"         show a status in the browser
@@ -13,9 +15,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PORT = 4400;
+
+const BOOLEAN = new Set(['tailscale', 'project']);
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -24,6 +29,7 @@ function parseArgs(argv) {
     if (a.startsWith('--')) {
       const [k, v] = a.slice(2).split('=', 2);
       if (v !== undefined) args[k] = v;
+      else if (BOOLEAN.has(k)) args[k] = true;
       else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) args[k] = argv[++i];
       else args[k] = true;
     } else args._.push(a);
@@ -47,6 +53,30 @@ function serverInfo(args) {
 
 function base(args) {
   return `http://127.0.0.1:${serverInfo(args).port}/__vibe`;
+}
+
+// Put the server on the tailnet over https (needed for the phone's mic).
+function tailscaleServe(port) {
+  const bin = process.env.VIBE_VOICE_TAILSCALE || 'tailscale';
+  const run = (a) => execFileSync(bin, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000 });
+  try {
+    const status = JSON.parse(run(['status', '--json']));
+    const dns = String(status?.Self?.DNSName || '').replace(/\.$/, '');
+    if (!dns) return { error: 'not logged in to a tailnet (no DNS name).' };
+    run(['serve', '--bg', '--https=443', String(port)]);
+    return {
+      url: `https://${dns}/`,
+      off: () => {
+        try {
+          run(['serve', '--bg', '--https=443', String(port), 'off']);
+        } catch {}
+      },
+    };
+  } catch (e) {
+    if (e.code === 'ENOENT') return { error: 'the tailscale command is not on this machine.' };
+    const msg = String(e.stderr || e.message).trim().split('\n').slice(0, 3).join(' ');
+    return { error: msg + ' (HTTPS certificates must be enabled for your tailnet in the Tailscale admin console.)' };
+  }
 }
 
 function lanAddresses() {
@@ -86,19 +116,40 @@ async function cmdStart(args) {
     key: args.key,
   });
   const actualPort = server.address().port;
-  fs.writeFileSync(path.join(dd, 'server.json'), JSON.stringify({ port: actualPort, pid: process.pid, target: target || null, dir: dir || null }, null, 2));
+  let phoneUrl = args['public-url'] ? String(args['public-url']).replace(/\/?$/, '/') : null;
+  let tailscaleOff = null;
+  if (args.tailscale) {
+    const ts = tailscaleServe(actualPort);
+    if (ts.url) {
+      phoneUrl = phoneUrl || ts.url;
+      tailscaleOff = ts.off;
+    } else {
+      console.log('');
+      console.log(`  Tailscale: ${ts.error}`);
+      console.log(`  If this runs in a container, run this on the computer that has Tailscale:`);
+      console.log(`      tailscale serve --bg --https=443 ${actualPort}`);
+      console.log(`  (with port ${actualPort} published from the container), then open https://<your-computer>.<tailnet>.ts.net/`);
+      console.log(`  Pass --public-url https://<your-computer>.<tailnet>.ts.net to have it printed here.`);
+    }
+  }
+  fs.writeFileSync(
+    path.join(dd, 'server.json'),
+    JSON.stringify({ port: actualPort, pid: process.pid, target: target || null, dir: dir || null, phoneUrl }, null, 2),
+  );
 
   console.log('');
   console.log('  vibe-voice is recording ' + (target ? target : path.resolve(dir)));
   console.log('');
   console.log(`  Open:   http://localhost:${actualPort}/`);
-  for (const ip of lanAddresses()) console.log(`  Phone:  http://${ip}:${actualPort}/   (same wifi)`);
+  if (phoneUrl) console.log(`  Phone:  ${phoneUrl}   (https, the mic works)`);
+  for (const ip of lanAddresses()) console.log(`  ${phoneUrl ? '       ' : 'Phone: '} http://${ip}:${actualPort}/   (plain http: type or use keyboard dictation)`);
   console.log('');
   console.log(`  Press ${args.key || 'Space'} (or tap 🎤 on a phone) to pause and say what's wrong.`);
   console.log(`  Feedback lands in ${path.join(dd, 'rounds')}`);
   console.log('');
 
   const shutdown = () => {
+    if (tailscaleOff) tailscaleOff();
     try {
       fs.unlinkSync(path.join(dd, 'server.json'));
     } catch {}
@@ -154,6 +205,15 @@ async function cmdStatus(args, state) {
   }
 }
 
+function cmdUrl(args) {
+  const info = serverInfo(args);
+  if (!info.pid) {
+    console.error('vibe-voice is not running here (no .vibe-voice/server.json).');
+    process.exit(1);
+  }
+  console.log(info.phoneUrl || `http://localhost:${info.port}/`);
+}
+
 function cmdInstallSkill(args) {
   const src = path.join(here, '..', 'skills', 'vibe-test');
   const destRoot = args.project ? path.resolve('.claude', 'skills') : path.join(os.homedir(), '.claude', 'skills');
@@ -169,7 +229,10 @@ function help() {
 
   vibe-voice start --target <url>   Record your running dev server (e.g. http://localhost:5173)
   vibe-voice start --dir <folder>   Or serve and record a folder of static files
+      --tailscale   also serve it on your tailnet over https (the phone's mic needs https)
+      --public-url  the https address your phone uses, if you set that up yourself
       --port 4400   --key Space   --interval 5 (seconds)   --keep 12   --send 6
+  vibe-voice url                    Print the link to open on your phone
   vibe-voice wait                   Wait for the next piece of feedback and print it
   vibe-voice fixed "<what changed>" Tell the browser it's fixed; it reloads
   vibe-voice working "<message>"    Show a status message in the browser
@@ -195,6 +258,9 @@ switch (cmd) {
     break;
   case 'stop':
     await cmdStatus(args, 'stopped');
+    break;
+  case 'url':
+    cmdUrl(args);
     break;
   case 'install-skill':
     cmdInstallSkill(args);

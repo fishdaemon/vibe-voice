@@ -24,15 +24,24 @@ The `vibe-voice` command does the plumbing. If it is not on PATH, use
 Run in the background (it keeps running for the whole session):
 
 ```bash
-vibe-voice start --target http://localhost:5173     # or: vibe-voice start --dir .
+vibe-voice start --tailscale --target http://localhost:5173     # or: --dir .
 ```
 
-Read its output and tell the user, in two or three lines:
-- the URL to open (`http://localhost:4400/`), and the Phone URL if they want to test on mobile,
-- "Use the app. Press space (or tap 🎤 on your phone), say what's wrong, press space again to send."
+**Use `--tailscale` unless the user is clearly sitting at this computer.** It runs
+`tailscale serve` so the app gets an https address on their tailnet, e.g.
+`https://my-pc.tail1234.ts.net/`. Their phone opens that over Tailscale from anywhere,
+and https is what lets the phone's mic work. This is the normal case when they drive you
+from their phone (Remote Control, the Claude app).
 
-If the app itself uses the space bar (a game, say), restart with `--key Backquote` and tell them.
-If port 4400 is taken, add `--port 4401`.
+If the output says Tailscale isn't available here (for example you run inside a
+container and Tailscale runs on the host), tell the user to run, on the host:
+`tailscale serve --bg --https=443 4400` (with port 4400 published from the container),
+and restart with `--public-url https://<host>.<tailnet>.ts.net` so the link is right.
+Ask them for that hostname if you can't find it.
+
+Read its output (or run `vibe-voice url`) and send the user, in two or three lines:
+- **the link** from the `Phone:` line. They tap it from the chat on their phone.
+- "Use the app. Tap 🎤 Talk (or press space on a computer), say what's wrong, then Send."
 
 ## 3. The loop
 
@@ -60,8 +69,11 @@ chat, run `vibe-voice stop`, stop the background server, and sum up what changed
 
 - Feedback and screenshots are saved under `.vibe-voice/rounds/NNNN/` in the project
   (git-ignored). `feedback.md` there is the same text `wait` printed.
-- On a phone over plain `http://` the browser blocks the mic; the user can tap the text
-  box and use their keyboard's dictation instead, which works fine. For real in-page
-  voice on a phone, serve over https (for example `tailscale serve` or a tunnel).
+- On a phone over plain `http://` (the same-wifi address) the browser blocks the mic; the
+  user can tap the text box and use their keyboard's dictation instead. The Tailscale
+  link is https, so the in-page mic works there.
+- `tailscale serve` is only reachable from the user's own tailnet, not the internet.
+  vibe-voice turns it off when it stops; if it was killed hard, `tailscale serve reset`
+  clears it.
 - Screenshots are rendered from the page's DOM. WebGL canvases only show up if the app
   creates its context with `preserveDrawingBuffer: true`.
