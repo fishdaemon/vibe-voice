@@ -20,6 +20,8 @@ for things that need the user (a password, a login, a setting in a web console).
    - **Tailscale not logged in:** run `sudo -n tailscale up` if sudo works without a
      password and post the login link it prints so the user can tap it; otherwise ask the
      user to run `sudo tailscale up`.
+   - **Not allowed to run `tailscale serve`:** the user runs once
+     `sudo tailscale set --operator=$USER` (or you do, if `sudo -n true` works).
    - **HTTPS off:** only the user can do this. Send them
      https://login.tailscale.com/admin/dns → HTTPS Certificates → Enable.
    - **Running in a container** with Tailscale on the host: skip installing Tailscale here.

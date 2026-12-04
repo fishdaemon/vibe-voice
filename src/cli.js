@@ -75,6 +75,9 @@ function tailscaleServe(port) {
   } catch (e) {
     if (e.code === 'ENOENT') return { error: 'the tailscale command is not on this machine.' };
     const msg = String(e.stderr || e.message).trim().split('\n').slice(0, 3).join(' ');
+    if (/access denied|operator/i.test(msg)) {
+      return { error: `${msg}\n  Fix, once: sudo tailscale set --operator=$USER   (lets your user run tailscale serve)` };
+    }
     return { error: msg + ' (HTTPS certificates must be enabled for your tailnet in the Tailscale admin console.)' };
   }
 }
@@ -259,6 +262,20 @@ function cmdDoctor() {
         problems++;
         bad('HTTPS is off for your tailnet, so the phone mic won\'t work.');
         console.log('      YOU turn it on: https://login.tailscale.com/admin/dns  →  HTTPS Certificates  →  Enable');
+      }
+      // tailscale serve needs root or the operator user.
+      const me = os.userInfo().username;
+      let operator = null;
+      try {
+        operator = JSON.parse(run(['debug', 'prefs'])).OperatorUser || '';
+      } catch {}
+      const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+      if (process.platform !== 'linux' || isRoot || operator === me) ok('Allowed to run tailscale serve');
+      else if (operator === null) console.log('  ? Could not check if you may run tailscale serve. If it says "Access denied": sudo tailscale set --operator=$USER');
+      else {
+        problems++;
+        bad(`Your user (${me}) may not run tailscale serve, so there's no https link.`);
+        console.log('      YOU run once: sudo tailscale set --operator=$USER');
       }
       console.log('      On your phone: install the Tailscale app and log in with the same account.');
     }
