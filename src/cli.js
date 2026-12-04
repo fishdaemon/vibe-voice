@@ -14,13 +14,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PORT = 4400;
 
-const BOOLEAN = new Set(['tailscale', 'project', 'screen']);
+const BOOLEAN = new Set(['tailscale', 'project', 'screen', 'mobile', 'headed']);
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -97,7 +98,8 @@ async function cmdStart(args) {
   const target = args.target || args._[1];
   const dir = args.dir;
   const screen = !!args.screen;
-  if (!target && !dir && !screen) {
+  const video = args.video || null;
+  if (!target && !dir && !screen && !video) {
     console.error('Usage: vibe-voice start --target http://localhost:5173   (or --dir ./public, or --screen)');
     process.exit(1);
   }
@@ -124,6 +126,7 @@ async function cmdStart(args) {
     target: target && !/^https?:\/\//.test(target) ? `http://${target}` : target,
     dir,
     screen,
+    video,
     port,
     host: args.host || '0.0.0.0',
     dataDir: dd,
@@ -155,7 +158,7 @@ async function cmdStart(args) {
   );
 
   console.log('');
-  console.log('  vibe-voice is recording ' + (screen ? "this computer's screen" : target ? target : path.resolve(dir)));
+  console.log('  vibe-voice is ' + (video ? `showing the recording ${video}` : screen ? "recording this computer's screen" : target ? 'recording ' + target : 'recording ' + path.resolve(dir)));
   console.log('');
   console.log(`  Open:   http://localhost:${actualPort}/`);
   if (phoneUrl) console.log(`  Phone:  ${phoneUrl}   (https, the mic works)`);
@@ -216,6 +219,100 @@ async function cmdStatus(args, state) {
     });
     const j = await r.json();
     console.log(`[vibe-voice] browser told: ${j.state}${j.message ? ` (${j.message})` : ''}`);
+  } catch (e) {
+    console.error(`[vibe-voice] can't reach the server: ${e.cause?.code || e.message}`);
+    process.exit(1);
+  }
+}
+
+function videoPath(args) {
+  return path.join(dataDir(args), 'video.webm');
+}
+
+function resolvePlaywright() {
+  const tries = [path.resolve('package.json'), path.join(here, 'x.js')];
+  for (const from of tries) {
+    try {
+      return createRequire(from).resolve('playwright');
+    } catch {}
+  }
+  try {
+    const root = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
+    return createRequire(path.join(root, 'x.js')).resolve('playwright');
+  } catch {}
+  return null;
+}
+
+// Record a video of a web app while a script (or nothing) drives it.
+async function cmdRecord(args) {
+  const url = args._[1];
+  if (!url) {
+    console.error('Usage: vibe-voice record <url> [--script steps.mjs] [--seconds 10] [--mobile]');
+    process.exit(1);
+  }
+  const pw = resolvePlaywright();
+  if (!pw) {
+    console.error('Recording needs Playwright. Install it once:\n  npm install -g playwright && npx playwright install chromium');
+    process.exit(1);
+  }
+  const { chromium } = await import(pathToFileURL(pw).href).then((m) => m.default || m);
+  const size = args.mobile ? { width: 390, height: 844 } : { width: 1280, height: 720 };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vibe-voice-rec-'));
+  const launch = { headless: !args.headed };
+  if (process.env.VIBE_VOICE_CHROME) launch.executablePath = process.env.VIBE_VOICE_CHROME;
+  const browser = await chromium.launch(launch);
+  const context = await browser.newContext({
+    viewport: size,
+    recordVideo: { dir: tmp, size },
+    ...(args.mobile ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}),
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push('uncaught: ' + e.message));
+  page.on('console', (m) => m.type() === 'error' && errors.push('console.error: ' + m.text()));
+  let failed = null;
+  try {
+    await page.goto(url.startsWith('http') ? url : `http://${url}`);
+    if (args.script) {
+      const mod = await import(pathToFileURL(path.resolve(args.script)).href);
+      await (mod.default || mod.run)(page, context);
+    } else {
+      await page.waitForTimeout(Number(args.seconds || 10) * 1000);
+    }
+    await page.waitForTimeout(700); // let the last frame land
+  } catch (e) {
+    failed = e;
+  }
+  const vid = page.video();
+  await context.close();
+  await browser.close();
+  const raw = await vid.path();
+  const out = path.resolve(args.out || videoPath(args));
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  // Remux so the video can be scrubbed (Playwright's files have no seek index).
+  let remuxed = false;
+  try {
+    execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-i', raw, '-c', 'copy', out + '.tmp.webm'], { stdio: 'ignore' });
+    fs.renameSync(out + '.tmp.webm', out);
+    remuxed = true;
+  } catch {
+    fs.copyFileSync(raw, out);
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+  console.log(`Recorded ${out}${remuxed ? '' : ' (ffmpeg not found: seeking back in the video may be rough)'}`);
+  if (errors.length) console.log('Errors in the page while recording:\n' + errors.slice(0, 20).map((e) => '  ' + e).join('\n'));
+  if (failed) {
+    console.error(`The script stopped early: ${failed.message}`);
+    process.exit(1);
+  }
+}
+
+// What the user was looking at when they last paused, for feedback given in chat.
+async function cmdContext(args) {
+  try {
+    const j = await (await fetch(`${base(args)}/context`)).json();
+    if (!j.markdown) return console.log('The user has not paused the video yet.');
+    process.stdout.write(j.markdown);
   } catch (e) {
     console.error(`[vibe-voice] can't reach the server: ${e.cause?.code || e.message}`);
     process.exit(1);
@@ -318,6 +415,9 @@ function help() {
       --public-url  the https address your phone uses, if you set that up yourself
       --port 4400   --key Space   --interval 5 (seconds)   --keep 12   --send 6
   vibe-voice url                    Print the link to open on your phone
+  vibe-voice record <url>           Record a video of the app (--script steps.mjs drives it, --mobile)
+  vibe-voice show [video]           Serve the recording; pausing it opens the feedback panel
+  vibe-voice context                Print the frames from where the user last paused
   vibe-voice wait                   Wait for the next piece of feedback and print it
   vibe-voice fixed "<what changed>" Tell the browser it's fixed; it reloads
   vibe-voice working "<message>"    Show a status message in the browser
@@ -332,6 +432,16 @@ const cmd = args._[0];
 switch (cmd) {
   case 'start':
     await cmdStart(args);
+    break;
+  case 'show':
+    args.video = args._[1] || videoPath(args);
+    await cmdStart(args);
+    break;
+  case 'record':
+    await cmdRecord(args);
+    break;
+  case 'context':
+    await cmdContext(args);
     break;
   case 'wait':
     await cmdWait(args);

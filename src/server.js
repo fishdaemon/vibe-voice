@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { ScreenGrabber, VIEWER_HTML } from './screen.js';
+import { PLAYER_HTML } from './player.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -40,6 +41,8 @@ const MIME = {
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
 };
@@ -121,9 +124,33 @@ export class RoundStore {
     return path.join(this.roundsDir, String(n).padStart(4, '0'));
   }
 
+  setPause(feedback) {
+    const dir = path.join(this.dataDir, 'pause');
+    fs.rmSync(dir, { recursive: true, force: true });
+    const record = this.write(dir, 'pause', feedback);
+    return record;
+  }
+
+  getPause() {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(this.dataDir, 'pause', 'feedback.json'), 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+
   add(feedback) {
     const n = ++this.state.lastRound;
-    const dir = this.roundDir(n);
+    const record = this.write(this.roundDir(n), n, feedback);
+    this.saveState();
+
+    const waiters = this.waiters;
+    this.waiters = [];
+    for (const w of waiters) w();
+    return record;
+  }
+
+  write(dir, n, feedback) {
     fs.mkdirSync(dir, { recursive: true });
 
     const shots = [];
@@ -132,7 +159,7 @@ export class RoundStore {
       if (!decoded) return;
       const file = path.join(dir, `shot-${String(i + 1).padStart(2, '0')}.${decoded.ext}`);
       fs.writeFileSync(file, decoded.buf);
-      shots.push({ file, at: s.at || null, url: s.url || null, paused: !!s.paused });
+      shots.push({ file, at: s.at || null, url: s.url || null, paused: !!s.paused, videoTime: s.videoTime ?? null });
     });
 
     const record = {
@@ -140,6 +167,7 @@ export class RoundStore {
       receivedAt: new Date().toISOString(),
       text: String(feedback.text || '').trim(),
       pageUrl: feedback.url || null,
+      videoTime: feedback.videoTime ?? null,
       viewport: feedback.viewport || null,
       userAgent: feedback.userAgent || null,
       errors: Array.isArray(feedback.errors) ? feedback.errors.slice(-30) : [],
@@ -147,11 +175,6 @@ export class RoundStore {
     };
     fs.writeFileSync(path.join(dir, 'feedback.json'), JSON.stringify(record, null, 2));
     fs.writeFileSync(path.join(dir, 'feedback.md'), formatRound(record));
-    this.saveState();
-
-    const waiters = this.waiters;
-    this.waiters = [];
-    for (const w of waiters) w();
     return record;
   }
 
@@ -196,15 +219,19 @@ export class RoundStore {
 
 export function formatRound(r) {
   const lines = [];
-  lines.push(`# vibe-voice feedback, round ${r.round}`);
+  const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+  lines.push(r.round === 'pause' ? '# vibe-voice: where the user paused the video' : `# vibe-voice feedback, round ${r.round}`);
   lines.push('');
   lines.push('## What the user said');
   lines.push('');
-  lines.push(r.text ? r.text.split('\n').map((l) => `> ${l}`).join('\n') : '> (nothing was said; look at the screenshots)');
+  if (r.text) lines.push(r.text.split('\n').map((l) => `> ${l}`).join('\n'));
+  else if (r.round === 'pause') lines.push('> (their feedback is their latest chat message; these frames are what they were looking at)');
+  else lines.push('> (nothing was said; look at the screenshots)');
   lines.push('');
   lines.push('## Context');
   lines.push('');
-  if (r.pageUrl) lines.push(`- Page: ${r.pageUrl}`);
+  if (r.videoTime != null) lines.push(`- Paused the recording at ${mmss(r.videoTime)}`);
+  else if (r.pageUrl) lines.push(`- Page: ${r.pageUrl}`);
   if (r.viewport) lines.push(`- Viewport: ${r.viewport.width}x${r.viewport.height} @${r.viewport.dpr || 1}x${r.viewport.mobile ? ' (mobile)' : ''}`);
   if (r.userAgent) lines.push(`- Browser: ${r.userAgent}`);
   lines.push('');
@@ -221,8 +248,8 @@ export function formatRound(r) {
   lines.push('Read every file below with your image viewer; the last one is the moment the user paused.');
   lines.push('');
   for (const s of r.shots) {
-    const when = s.at ? new Date(s.at).toISOString().slice(11, 19) : '?';
-    lines.push(`- ${s.file}  (${when}${s.paused ? ', at pause' : ''}${s.url ? `, ${s.url}` : ''})`);
+    const when = s.videoTime != null ? `video ${mmss(s.videoTime)}` : s.at ? new Date(s.at).toISOString().slice(11, 19) : '?';
+    lines.push(`- ${s.file}  (${when}${s.paused ? ', at pause' : ''}${s.url && s.videoTime == null ? `, ${s.url}` : ''})`);
   }
   lines.push('');
   return lines.join('\n');
@@ -245,6 +272,39 @@ function serveFile(res, file, inject) {
   });
 }
 
+// Phones only play a video if the server answers Range requests.
+function serveRange(req, res, file) {
+  fs.stat(file, (err, st) => {
+    if (err) {
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      return res.end('no recording yet');
+    }
+    const type = MIME[path.extname(file).toLowerCase()] || 'video/webm';
+    const m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
+    let start = 0;
+    let end = st.size - 1;
+    if (m) {
+      if (m[1] === '' && m[2] !== '') start = Math.max(0, st.size - Number(m[2]));
+      else {
+        start = Number(m[1]);
+        if (m[2] !== '') end = Math.min(end, Number(m[2]));
+      }
+      if (start > end || start >= st.size) {
+        res.writeHead(416, { 'content-range': `bytes */${st.size}` });
+        return res.end();
+      }
+    }
+    res.writeHead(m ? 206 : 200, {
+      'content-type': type,
+      'content-length': end - start + 1,
+      'accept-ranges': 'bytes',
+      'cache-control': 'no-store',
+      ...(m ? { 'content-range': `bytes ${start}-${end}/${st.size}` } : {}),
+    });
+    fs.createReadStream(file, { start, end }).pipe(res);
+  });
+}
+
 /**
  * Start the server.
  * opts: { target?: string, dir?: string, port?: number, host?: string,
@@ -255,7 +315,8 @@ export function startServer(opts) {
   const target = opts.target ? new URL(opts.target) : null;
   const staticDir = opts.dir ? path.resolve(opts.dir) : null;
   const screen = opts.screen ? new ScreenGrabber(opts.dataDir) : null;
-  if (!target && !staticDir && !screen) throw new Error('need a target URL, a static dir, or screen mode');
+  const video = opts.video ? path.resolve(opts.video) : null;
+  if (!target && !staticDir && !screen && !video) throw new Error('need a target URL, a static dir, screen mode, or a video');
 
   const clientConfig = {
     interval: opts.interval ?? 5000,
@@ -263,6 +324,7 @@ export function startServer(opts) {
     send: opts.send ?? 6,
     key: opts.key ?? 'Space',
     screen: !!screen,
+    video: !!video,
   };
   const injectTagHtml =
     `<script>window.__VIBE_VOICE__=${JSON.stringify(clientConfig)};${ERROR_HOOK}</script>` +
@@ -345,6 +407,27 @@ export function startServer(opts) {
         sseClients.delete(res);
       });
       return;
+    }
+
+    if (route === '/video' && video) return serveRange(req, res, video);
+
+    if (route === '/pause' && req.method === 'POST') {
+      // Where the user paused, with the frames before it. Kept so that feedback
+      // given in chat instead of on the page can still be matched to the video.
+      let body;
+      try {
+        body = JSON.parse((await readBody(req)).toString('utf8'));
+      } catch (e) {
+        return sendJson(res, 400, { error: String(e.message || e) });
+      }
+      const rec = store.setPause(body);
+      console.log(`[vibe-voice] paused at ${rec.videoTime ?? '?'}s (${rec.shots.length} frames kept)`);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (route === '/context') {
+      const rec = store.getPause();
+      return sendJson(res, 200, rec ? { markdown: formatRound(rec), record: rec } : { markdown: null });
     }
 
     if (route === '/screen/latest' && screen) {
@@ -452,7 +535,10 @@ export function startServer(opts) {
       });
       return;
     }
-    if (screen) {
+    if (video) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(injectTag(PLAYER_HTML, injectTagHtml));
+    } else if (screen) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.end(injectTag(VIEWER_HTML, injectTagHtml));
     } else if (target) handleProxy(req, res, url);
@@ -461,7 +547,7 @@ export function startServer(opts) {
 
   // WebSocket upgrades (hot reload for Vite, Next, etc.) go straight through.
   server.on('upgrade', (req, socket, head) => {
-    if (!target || screen) return socket.destroy();
+    if (!target || screen || video) return socket.destroy();
     const port = target.port || (target.protocol === 'https:' ? 443 : 80);
     const up = net.connect(port, target.hostname, () => {
       const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];

@@ -159,7 +159,59 @@
     }
   }
 
+  // Video mode: frames come out of the recording, from the seconds before the pause.
+  function grabVideo(el, time, paused) {
+    const scale = Math.min(1, 1280 / (el.videoWidth || 1280));
+    const c = document.createElement('canvas');
+    c.width = Math.round((el.videoWidth || 1280) * scale);
+    c.height = Math.round((el.videoHeight || 720) * scale);
+    c.getContext('2d').drawImage(el, 0, 0, c.width, c.height);
+    return { at: Date.now(), url: 'video', videoTime: Math.round(time * 10) / 10, dataUrl: c.toDataURL('image/jpeg', 0.8), paused };
+  }
+
+  async function videoFrames(v, t) {
+    const step = cfg.interval / 1000;
+    const times = [];
+    for (let i = cfg.send - 1; i >= 1; i--) if (t - i * step >= 0) times.push(t - i * step);
+    const out = [];
+    if (times.length) {
+      const h = document.createElement('video');
+      h.muted = true;
+      h.playsInline = true;
+      h.preload = 'auto';
+      h.src = v.currentSrc || v.src;
+      await new Promise((r) => {
+        h.addEventListener('loadeddata', r, { once: true });
+        h.addEventListener('error', r, { once: true });
+        setTimeout(r, 5000);
+      });
+      for (const x of times) {
+        await new Promise((r) => {
+          h.addEventListener('seeked', r, { once: true });
+          setTimeout(r, 2500);
+          h.currentTime = x;
+        });
+        try {
+          if (h.readyState >= 2) out.push(grabVideo(h, x, false));
+        } catch (e) {
+          console.warn('[vibe-voice] frame at', x, 'failed', e);
+        }
+      }
+      h.removeAttribute('src');
+      h.load();
+    }
+    try {
+      out.push(grabVideo(v, t, true));
+    } catch (e) {
+      console.warn('[vibe-voice] pause frame failed', e);
+    }
+    return out;
+  }
+
+  const mainVideo = () => document.getElementById('v');
+
   async function capture(paused = false) {
+    if (cfg.video) return null;
     if (cfg.screen) return captureScreen(paused);
     if (capturing) return capturing;
     const lib = window.modernScreenshot;
@@ -199,6 +251,12 @@
   function startRecording() {
     mode = 'recording';
     stopTimer();
+    if (cfg.video) {
+      const v = mainVideo();
+      if (v && v.paused && !v.ended && v.readyState >= 2) v.play().catch(() => {});
+      renderPill();
+      return;
+    }
     const tick = () => {
       if (mode === 'recording' && !document.hidden) capture();
     };
@@ -220,7 +278,8 @@
     } else if (lastStatus && lastStatus.state === 'sent') {
       setPill('work', 'Sent. Waiting for Claude…');
     } else if (mode === 'recording') {
-      setPill('rec', isTouch ? 'REC' : `REC · ${keyName} to talk`);
+      if (cfg.video) setPill('off', isTouch ? 'Pause to talk' : `${keyName} to pause and talk`);
+      else setPill('rec', isTouch ? 'REC' : `REC · ${keyName} to talk`);
     } else {
       setPill('off', 'Paused');
     }
@@ -228,6 +287,8 @@
 
   // ---------- pause / talk ----------
   let current = -1;
+  let pausedAt = null;
+  window.__vibeTalk = () => pause();
   function renderStrip() {
     strip.innerHTML = '';
     shots.forEach((s, i) => {
@@ -251,7 +312,8 @@
     if (s) {
       viewerImg.src = s.dataUrl;
       const secsAgo = Math.round((Date.now() - s.at) / 1000);
-      viewerTs.textContent = `${i + 1}/${shots.length} · ${secsAgo}s ago${s.paused ? ' · pause' : ''}${s.selected ? '' : ' · not sent'}`;
+      const when = s.videoTime != null ? `video ${Math.floor(s.videoTime / 60)}:${String(Math.floor(s.videoTime % 60)).padStart(2, '0')}` : `${secsAgo}s ago`;
+      viewerTs.textContent = `${i + 1}/${shots.length} · ${when}${s.paused ? ' · pause' : ''}${s.selected ? '' : ' · not sent'}`;
     }
     renderStrip();
     const el = strip.children[i];
@@ -290,12 +352,24 @@
     pill.classList.add('hide');
     panel.classList.remove('hide');
     textEl.value = '';
-    listenEl.textContent = 'Taking a screenshot…';
-    await capture(true);
+    listenEl.textContent = cfg.video ? 'Getting the frames before this moment…' : 'Taking a screenshot…';
+    if (cfg.video) {
+      const v = mainVideo();
+      v.pause();
+      pausedAt = v.currentTime;
+      shots = await videoFrames(v, pausedAt);
+      // Tell the server where we paused, so feedback given in chat can use it too.
+      fetch(API + '/pause', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ videoTime: pausedAt, shots, userAgent: navigator.userAgent }),
+      }).catch(() => {});
+    } else await capture(true);
     // Select the most recent N frames (the pause frame is the newest).
     shots.forEach((s, i) => (s.selected = i >= shots.length - cfg.send));
     show(shots.length - 1);
     startListening();
+    if (cfg.video) $('.hint').textContent = 'Say it here, or go back to Claude and say it there: it knows where you paused.';
   }
 
   function resume() {
@@ -316,10 +390,11 @@
     const body = {
       text: textEl.value.trim(),
       url: location.href,
+      videoTime: cfg.video ? pausedAt : undefined,
       viewport: { width: innerWidth, height: innerHeight, dpr: window.devicePixelRatio || 1, mobile: isTouch },
       userAgent: navigator.userAgent,
       errors: errors.slice(-30),
-      shots: chosen.map((s) => ({ at: s.at, url: s.url, dataUrl: s.dataUrl, paused: !!s.paused })),
+      shots: chosen.map((s) => ({ at: s.at, url: s.url, dataUrl: s.dataUrl, paused: !!s.paused, videoTime: s.videoTime })),
     };
     try {
       const r = await fetch(API + '/feedback', {
@@ -329,7 +404,7 @@
       });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const { round } = await r.json();
-      toast(`Sent round ${round} (${chosen.length} screenshots). Keep testing while Claude works.`);
+      toast(cfg.video ? `Sent (${chosen.length} frames). Claude is on it.` : `Sent round ${round} (${chosen.length} screenshots). Keep testing while Claude works.`);
       shots = []; // the next round starts fresh
       errors.length = 0;
       mode = 'paused';

@@ -1,20 +1,21 @@
 # vibe-voice
 
-Say **"vibe test"** to your coding agent. Use your app. When something's off, press
-**space** (or tap 🎤 on your phone), say what's wrong, press space again. The agent gets
-your words **plus the last ~30 seconds of screenshots** (one every 5 seconds, not just the
-last frame) and any console errors. It fixes the code, your page reloads by itself, and you
-keep going. Rinse and repeat.
+Say **"vibe test"** to your coding agent. It runs your app itself and records a video.
+You get a link, watch the video (on your phone if you like), **pause where it goes wrong
+and say what's wrong**. The agent gets your words **plus frames from the ~30 seconds before
+the pause** (one every 5 seconds, not just the last frame), fixes the code, records again,
+and your page reloads with the new video. Rinse and repeat.
 
 ```
- you ──use app──▶ overlay screenshots every 5s
-  │                       │
-  └─ space, talk ─────────┴──▶ .vibe-voice/rounds/0001/{feedback.md, shot-*.jpg}
-                                        │
-                           agent: vibe-voice wait ──▶ reads words + screenshots, fixes code
-                                        │
-                           agent: vibe-voice fixed "…" ──▶ your page reloads ──▶ repeat
+ agent: vibe-voice record <url> --script steps.mjs   ──▶ .vibe-voice/video.webm
+ agent: vibe-voice show --tailscale                  ──▶ link in chat
+ you:   watch, pause, talk (on the page, or back in the chat)
+ agent: vibe-voice wait / vibe-voice context         ──▶ your words + frames before the pause
+ agent: fixes, records again, vibe-voice fixed "…"   ──▶ your page reloads with the new video
 ```
+
+It can also let you drive the live app yourself (`start --target`), or show the computer's
+desktop live (`start --screen`); see below.
 
 ## Install
 
