@@ -20,19 +20,31 @@ export function findCaptureCommand(env = process.env) {
   if (env.VIBE_VOICE_CAPTURE_CMD) return env.VIBE_VOICE_CAPTURE_CMD.split(' ');
   if (process.platform === 'darwin') return ['screencapture', '-x', '-t', 'png', '{out}'];
   const wayland = !!env.WAYLAND_DISPLAY || env.XDG_SESSION_TYPE === 'wayland';
-  const candidates = [];
-  if (wayland) {
-    candidates.push(['grim', '{out}'], ['spectacle', '-b', '-n', '-f', '-o', '{out}'], ['gnome-screenshot', '-f', '{out}']);
-  }
-  candidates.push(
-    ['maim', '{out}'],
-    ['scrot', '-o', '{out}'],
-    ['import', '-silent', '-window', 'root', '{out}'],
-    ['gnome-screenshot', '-f', '{out}'],
-    ['spectacle', '-b', '-n', '-f', '-o', '{out}'],
-    ['ffmpeg', '-loglevel', 'error', '-y', '-f', 'x11grab', '-i', env.DISPLAY || ':0', '-frames:v', '1', '{out}'],
-  );
+  // X11 tools (maim, scrot, import, ffmpeg x11grab) only see a black screen on
+  // Wayland, so they are not offered there.
+  const candidates = wayland
+    ? [['grim', '{out}'], ['gnome-screenshot', '-f', '{out}'], ['spectacle', '-b', '-n', '-f', '-o', '{out}']]
+    : [
+        ['maim', '{out}'],
+        ['scrot', '-o', '{out}'],
+        ['import', '-silent', '-window', 'root', '{out}'],
+        ['gnome-screenshot', '-f', '{out}'],
+        ['spectacle', '-b', '-n', '-f', '-o', '{out}'],
+        ['ffmpeg', '-loglevel', 'error', '-y', '-f', 'x11grab', '-i', env.DISPLAY || ':0', '-frames:v', '1', '{out}'],
+      ];
   return candidates.find((c) => onPath(c[0])) || null;
+}
+
+/** What to tell the user when no tool fits this desktop. */
+export function captureHelp(env = process.env) {
+  const wayland = !!env.WAYLAND_DISPLAY || env.XDG_SESSION_TYPE === 'wayland';
+  const desktop = String(env.XDG_CURRENT_DESKTOP || '').toLowerCase();
+  if (wayland && desktop.includes('gnome')) {
+    return 'This is GNOME on Wayland, which blocks ordinary screen grabs. Install gnome-screenshot (sudo apt install gnome-screenshot), or log in with "GNOME on Xorg".';
+  }
+  if (wayland && desktop.includes('kde')) return 'This is KDE on Wayland. Install spectacle.';
+  if (wayland) return 'This is a Wayland desktop. Install grim.';
+  return 'Install a screenshot tool: maim, scrot or imagemagick.';
 }
 
 export class ScreenGrabber {
@@ -49,7 +61,7 @@ export class ScreenGrabber {
   latest(maxAgeMs = 700) {
     if (Date.now() - this.at < maxAgeMs && fs.existsSync(this.file)) return Promise.resolve(this.file);
     if (this.pending) return this.pending;
-    if (!this.cmd) return Promise.reject(new Error('no screenshot tool found (install grim, maim, scrot or imagemagick)'));
+    if (!this.cmd) return Promise.reject(new Error(captureHelp()));
     const [bin, ...args] = this.cmd.map((a) => a.replace('{out}', this.tmp));
     this.pending = new Promise((resolve, reject) => {
       execFile(bin, args, { timeout: 8000 }, (err, _out, stderr) => {

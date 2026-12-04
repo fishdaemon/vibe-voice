@@ -102,10 +102,10 @@ async function cmdStart(args) {
     process.exit(1);
   }
   if (screen) {
-    const { findCaptureCommand } = await import('./screen.js');
+    const { findCaptureCommand, captureHelp } = await import('./screen.js');
     const cmd = findCaptureCommand();
     if (!cmd) {
-      console.error('No screenshot tool found. Install one: grim (Wayland), or maim / scrot / imagemagick (X11).');
+      console.error(`Can't record the screen here. ${captureHelp()}`);
       process.exit(1);
     }
     if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {

@@ -430,7 +430,21 @@ export function startServer(opts) {
     });
   }
 
+  // Say once per device that it connected, so "the link does nothing" can be
+  // told apart from "the page loaded but something failed".
+  const seen = new Set();
+  function noteClient(req) {
+    const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    const ua = String(req.headers['user-agent'] || '');
+    const id = ip + '|' + ua;
+    if (seen.has(id) || !/Mozilla/.test(ua)) return;
+    seen.add(id);
+    const what = /iPhone|iPad/.test(ua) ? 'iPhone/iPad' : /Android/.test(ua) ? 'Android phone' : 'browser';
+    console.log(`[vibe-voice] ${what} connected from ${ip}`);
+  }
+
   const server = http.createServer((req, res) => {
+    noteClient(req);
     const url = new URL(req.url, 'http://x');
     if (url.pathname.startsWith(PREFIX + '/')) {
       handleVibe(req, res, url).catch((e) => {
