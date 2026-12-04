@@ -158,7 +158,7 @@ async function cmdStart(args) {
   );
 
   console.log('');
-  console.log('  vibe-voice is ' + (video ? `showing the recording ${video}` : screen ? "recording this computer's screen" : target ? 'recording ' + target : 'recording ' + path.resolve(dir)));
+  console.log('  vibe-voice is ' + (video ? 'showing the latest recording' : screen ? "recording this computer's screen" : target ? 'recording ' + target : 'recording ' + path.resolve(dir)));
   console.log('');
   console.log(`  Open:   http://localhost:${actualPort}/`);
   if (phoneUrl) console.log(`  Phone:  ${phoneUrl}   (https, the mic works)`);
@@ -225,6 +225,92 @@ async function cmdStatus(args, state) {
   }
 }
 
+function hasFfmpeg() {
+  try {
+    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Turn any recording into an mp4 phones can play and scrub. Returns the path written.
+function toMp4(input, dd) {
+  const out = path.join(dd, 'video.mp4');
+  const tmp = path.join(dd, 'video.tmp.mp4');
+  execFileSync(
+    'ffmpeg',
+    ['-loglevel', 'error', '-y', '-i', input, '-an', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p', '-g', '15', '-movflags', '+faststart', tmp],
+    { stdio: ['ignore', 'ignore', 'inherit'] },
+  );
+  fs.renameSync(tmp, out);
+  for (const old of ['video.webm']) fs.rmSync(path.join(dd, old), { force: true });
+  return out;
+}
+
+function findGodot() {
+  const names = process.env.VIBE_VOICE_GODOT ? [process.env.VIBE_VOICE_GODOT] : ['godot', 'godot4', 'godot-mono', 'Godot'];
+  for (const n of names) {
+    try {
+      execFileSync(n, ['--version'], { stdio: 'ignore', timeout: 15000 });
+      return n;
+    } catch (e) {
+      if (e.code !== 'ENOENT' && e.status != null) return n; // exists; odd exit code
+    }
+  }
+  try {
+    execFileSync('flatpak', ['info', 'org.godotengine.Godot'], { stdio: 'ignore' });
+    return 'flatpak run org.godotengine.Godot';
+  } catch {}
+  return null;
+}
+
+// Record a Godot game with the engine's own Movie Maker mode: every frame is
+// rendered and written, so the video is smooth even on a slow machine.
+async function cmdRecordGodot(args) {
+  const project = path.resolve(args._[1] || '.');
+  if (!fs.existsSync(path.join(project, 'project.godot'))) {
+    console.error(`No project.godot in ${project}. Usage: vibe-voice record-godot [project dir] [--seconds 20] [--scene res://x.tscn]`);
+    process.exit(1);
+  }
+  const godot = findGodot();
+  if (!godot) {
+    console.error('Godot is not on PATH. Install Godot 4, or set VIBE_VOICE_GODOT=/path/to/godot.');
+    process.exit(1);
+  }
+  if (!hasFfmpeg()) {
+    console.error('Recording Godot needs ffmpeg to make a video a phone can play. Install ffmpeg.');
+    process.exit(1);
+  }
+  const fps = Number(args.fps || 30);
+  const seconds = Number(args.seconds || 20);
+  const dd = dataDir(args);
+  fs.mkdirSync(dd, { recursive: true });
+  const raw = path.join(dd, 'godot-raw.avi');
+  fs.rmSync(raw, { force: true });
+  const [bin, ...pre] = godot.split(' ');
+  const gargs = [...pre, '--path', project, '--write-movie', raw, '--fixed-fps', String(fps), '--quit-after', String(Math.round(fps * seconds))];
+  if (args.resolution) gargs.push('--resolution', String(args.resolution));
+  if (args.scene) gargs.push(String(args.scene));
+  console.log(`Running: ${bin} ${gargs.join(' ')}`);
+  let log = '';
+  try {
+    log = execFileSync(bin, gargs, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: (seconds * 20 + 120) * 1000, maxBuffer: 64 * 1024 * 1024 });
+  } catch (e) {
+    log = String(e.stdout || '') + String(e.stderr || '');
+    if (!fs.existsSync(raw)) {
+      console.error('Godot did not produce a recording. Its output:\n' + log.split('\n').slice(-40).join('\n'));
+      process.exit(1);
+    }
+  }
+  const out = toMp4(raw, dd);
+  fs.rmSync(raw, { force: true });
+  fs.rmSync(raw.replace(/\.avi$/, '.wav'), { force: true });
+  console.log(`Recorded ${out} (${seconds}s at ${fps} fps)`);
+  const problems = log.split('\n').filter((l) => /ERROR|SCRIPT ERROR|WARNING|Parse Error/.test(l));
+  if (problems.length) console.log('Godot errors and warnings during the run:\n' + problems.slice(0, 30).map((l) => '  ' + l).join('\n'));
+}
+
 function videoPath(args) {
   return path.join(dataDir(args), 'video.webm');
 }
@@ -287,19 +373,24 @@ async function cmdRecord(args) {
   await context.close();
   await browser.close();
   const raw = await vid.path();
-  const out = path.resolve(args.out || videoPath(args));
-  fs.mkdirSync(path.dirname(out), { recursive: true });
-  // Remux so the video can be scrubbed (Playwright's files have no seek index).
-  let remuxed = false;
-  try {
-    execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-i', raw, '-c', 'copy', out + '.tmp.webm'], { stdio: 'ignore' });
-    fs.renameSync(out + '.tmp.webm', out);
-    remuxed = true;
-  } catch {
+  let out;
+  if (args.out) {
+    out = path.resolve(args.out);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.copyFileSync(raw, out);
+  } else {
+    const dd = dataDir(args);
+    fs.mkdirSync(dd, { recursive: true });
+    if (hasFfmpeg()) out = toMp4(raw, dd);
+    else {
+      out = videoPath(args);
+      fs.copyFileSync(raw, out);
+      fs.rmSync(path.join(dd, 'video.mp4'), { force: true });
+      console.log('(ffmpeg not found: going back in the video may be rough, and iPhones may not play it)');
+    }
   }
   fs.rmSync(tmp, { recursive: true, force: true });
-  console.log(`Recorded ${out}${remuxed ? '' : ' (ffmpeg not found: seeking back in the video may be rough)'}`);
+  console.log(`Recorded ${out}`);
   if (errors.length) console.log('Errors in the page while recording:\n' + errors.slice(0, 20).map((e) => '  ' + e).join('\n'));
   if (failed) {
     console.error(`The script stopped early: ${failed.message}`);
@@ -416,6 +507,7 @@ function help() {
       --port 4400   --key Space   --interval 5 (seconds)   --keep 12   --send 6
   vibe-voice url                    Print the link to open on your phone
   vibe-voice record <url>           Record a video of the app (--script steps.mjs drives it, --mobile)
+  vibe-voice record-godot [dir]     Record a Godot game with its Movie Maker mode (--seconds 20, --scene res://x.tscn)
   vibe-voice show [video]           Serve the recording; pausing it opens the feedback panel
   vibe-voice context                Print the frames from where the user last paused
   vibe-voice wait                   Wait for the next piece of feedback and print it
@@ -434,11 +526,14 @@ switch (cmd) {
     await cmdStart(args);
     break;
   case 'show':
-    args.video = args._[1] || videoPath(args);
+    args.video = args._[1] || 'auto';
     await cmdStart(args);
     break;
   case 'record':
     await cmdRecord(args);
+    break;
+  case 'record-godot':
+    await cmdRecordGodot(args);
     break;
   case 'context':
     await cmdContext(args);

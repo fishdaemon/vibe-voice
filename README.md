@@ -14,6 +14,9 @@ and your page reloads with the new video. Rinse and repeat.
  agent: fixes, records again, vibe-voice fixed "…"   ──▶ your page reloads with the new video
 ```
 
+For **Godot** games, `vibe-voice record-godot . --seconds 20` records with Godot's own Movie
+Maker mode; the agent adds a small demo script that plays the game for the camera.
+
 It can also let you drive the live app yourself (`start --target`), or show the computer's
 desktop live (`start --screen`); see below.
 

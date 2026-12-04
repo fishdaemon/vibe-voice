@@ -29,8 +29,25 @@ The `vibe-voice` command does the plumbing. If it is not on PATH, use
 - Record it: `vibe-voice record http://localhost:5173 --script .vibe-voice/steps.mjs`
   (add `--mobile` for a phone-sized app). It saves `.vibe-voice/video.webm` and prints any
   errors the page logged. If it says Playwright is missing, install it as it tells you.
-- Not a web app? Record the app any way you can (ffmpeg, a screen recorder) to an mp4 or
-  webm and pass that file to `show` below.
+
+### Godot games
+
+- `vibe-voice record-godot . --seconds 20` (add `--scene res://levels/one.tscn` to record
+  one scene). It runs the game in Godot's Movie Maker mode, quits after that many seconds,
+  converts the result for phones, and prints Godot's errors and warnings from the run.
+- Nobody is at the keyboard, so the game must play itself while recording. Add an autoload
+  (for example `res://vibe_demo.gd`) that only acts when `OS.has_feature("movie")` is
+  true, and have it press the game's input actions on a timeline
+  (`Input.action_press("jump")`, `await get_tree().create_timer(0.4).timeout`,
+  `Input.action_release("jump")`, ...) so the video shows the thing you just built.
+  Update that timeline whenever what needs showing changes.
+- It needs a desktop session to open the game window. If Godot can't open a display,
+  say so to the user with the error rather than recording a blank video.
+
+### Anything else
+
+- Record the app any way you can (ffmpeg, a screen recorder) to an mp4 or webm and pass
+  that file to `show` below.
 
 ## 2. Show it
 

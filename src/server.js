@@ -315,7 +315,21 @@ export function startServer(opts) {
   const target = opts.target ? new URL(opts.target) : null;
   const staticDir = opts.dir ? path.resolve(opts.dir) : null;
   const screen = opts.screen ? new ScreenGrabber(opts.dataDir) : null;
-  const video = opts.video ? path.resolve(opts.video) : null;
+  // 'auto' = whichever of <dataDir>/video.mp4 / video.webm is newest right now.
+  const videoOpt = opts.video ? (opts.video === 'auto' ? 'auto' : path.resolve(opts.video)) : null;
+  const video = videoOpt;
+  function currentVideo() {
+    if (videoOpt !== 'auto') return videoOpt;
+    let best = null;
+    for (const name of ['video.mp4', 'video.webm']) {
+      try {
+        const f = path.join(opts.dataDir, name);
+        const m = fs.statSync(f).mtimeMs;
+        if (!best || m > best.m) best = { f, m };
+      } catch {}
+    }
+    return best ? best.f : path.join(opts.dataDir, 'video.mp4');
+  }
   if (!target && !staticDir && !screen && !video) throw new Error('need a target URL, a static dir, screen mode, or a video');
 
   const clientConfig = {
@@ -409,7 +423,7 @@ export function startServer(opts) {
       return;
     }
 
-    if (route === '/video' && video) return serveRange(req, res, video);
+    if (route === '/video' && video) return serveRange(req, res, currentVideo());
 
     if (route === '/pause' && req.method === 'POST') {
       // Where the user paused, with the frames before it. Kept so that feedback
