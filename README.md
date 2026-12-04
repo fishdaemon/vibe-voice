@@ -37,6 +37,15 @@ vibe-voice start --target http://localhost:5173   # proxy your dev server (hot r
 vibe-voice start --dir ./public                   # or serve a static folder
 ```
 
+```bash
+vibe-voice start --screen                         # or record this computer's whole desktop
+```
+
+With `--screen` the link shows your desktop as live video (a new picture every second),
+for native apps, containers with a GUI, or anything that isn't a web page. It uses the
+screenshot tool your machine has: `grim` on Wayland, `maim`, `scrot` or ImageMagick on
+X11, `screencapture` on a Mac.
+
 Open `http://localhost:4400/` (or the Phone URL it prints). In another terminal, or from
 your agent:
 

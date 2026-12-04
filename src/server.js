@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { ScreenGrabber, VIEWER_HTML } from './screen.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -253,13 +254,15 @@ export function startServer(opts) {
   const store = new RoundStore(opts.dataDir);
   const target = opts.target ? new URL(opts.target) : null;
   const staticDir = opts.dir ? path.resolve(opts.dir) : null;
-  if (!target && !staticDir) throw new Error('need a target URL or a static dir');
+  const screen = opts.screen ? new ScreenGrabber(opts.dataDir) : null;
+  if (!target && !staticDir && !screen) throw new Error('need a target URL, a static dir, or screen mode');
 
   const clientConfig = {
     interval: opts.interval ?? 5000,
     keep: opts.keep ?? 12,
     send: opts.send ?? 6,
     key: opts.key ?? 'Space',
+    screen: !!screen,
   };
   const injectTagHtml =
     `<script>window.__VIBE_VOICE__=${JSON.stringify(clientConfig)};${ERROR_HOOK}</script>` +
@@ -344,6 +347,15 @@ export function startServer(opts) {
       return;
     }
 
+    if (route === '/screen/latest' && screen) {
+      try {
+        const file = await screen.latest();
+        return serveFile(res, file);
+      } catch (e) {
+        return sendJson(res, 503, { error: String(e.message || e) });
+      }
+    }
+
     if (route === '/health') return sendJson(res, 200, { ok: true, target: target?.href || null, dir: staticDir });
 
     return sendJson(res, 404, { error: 'unknown vibe-voice route' });
@@ -426,13 +438,16 @@ export function startServer(opts) {
       });
       return;
     }
-    if (target) handleProxy(req, res, url);
+    if (screen) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(injectTag(VIEWER_HTML, injectTagHtml));
+    } else if (target) handleProxy(req, res, url);
     else handleStatic(req, res, url);
   });
 
   // WebSocket upgrades (hot reload for Vite, Next, etc.) go straight through.
   server.on('upgrade', (req, socket, head) => {
-    if (!target) return socket.destroy();
+    if (!target || screen) return socket.destroy();
     const port = target.port || (target.protocol === 'https:' ? 443 : 80);
     const up = net.connect(port, target.hostname, () => {
       const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];

@@ -20,7 +20,7 @@ import { execFileSync } from 'node:child_process';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PORT = 4400;
 
-const BOOLEAN = new Set(['tailscale', 'project']);
+const BOOLEAN = new Set(['tailscale', 'project', 'screen']);
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -96,9 +96,22 @@ async function cmdStart(args) {
   const { startServer } = await import('./server.js');
   const target = args.target || args._[1];
   const dir = args.dir;
-  if (!target && !dir) {
-    console.error('Usage: vibe-voice start --target http://localhost:5173   (or --dir ./public)');
+  const screen = !!args.screen;
+  if (!target && !dir && !screen) {
+    console.error('Usage: vibe-voice start --target http://localhost:5173   (or --dir ./public, or --screen)');
     process.exit(1);
+  }
+  if (screen) {
+    const { findCaptureCommand } = await import('./screen.js');
+    const cmd = findCaptureCommand();
+    if (!cmd) {
+      console.error('No screenshot tool found. Install one: grim (Wayland), or maim / scrot / imagemagick (X11).');
+      process.exit(1);
+    }
+    if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+      console.error('  Note: DISPLAY / WAYLAND_DISPLAY are not set, so the screenshot tool may not find the desktop.');
+    }
+    console.log(`  Screen capture with: ${cmd[0]}`);
   }
   const port = Number(args.port || process.env.VIBE_VOICE_PORT || DEFAULT_PORT);
   const dd = dataDir(args);
@@ -110,6 +123,7 @@ async function cmdStart(args) {
   const server = await startServer({
     target: target && !/^https?:\/\//.test(target) ? `http://${target}` : target,
     dir,
+    screen,
     port,
     host: args.host || '0.0.0.0',
     dataDir: dd,
@@ -141,7 +155,7 @@ async function cmdStart(args) {
   );
 
   console.log('');
-  console.log('  vibe-voice is recording ' + (target ? target : path.resolve(dir)));
+  console.log('  vibe-voice is recording ' + (screen ? "this computer's screen" : target ? target : path.resolve(dir)));
   console.log('');
   console.log(`  Open:   http://localhost:${actualPort}/`);
   if (phoneUrl) console.log(`  Phone:  ${phoneUrl}   (https, the mic works)`);
@@ -299,6 +313,7 @@ function help() {
 
   vibe-voice start --target <url>   Record your running dev server (e.g. http://localhost:5173)
   vibe-voice start --dir <folder>   Or serve and record a folder of static files
+  vibe-voice start --screen         Or record this computer's desktop; the link shows it as video
       --tailscale   also serve it on your tailnet over https (the phone's mic needs https)
       --public-url  the https address your phone uses, if you set that up yourself
       --port 4400   --key Space   --interval 5 (seconds)   --keep 12   --send 6

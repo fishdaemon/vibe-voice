@@ -19,6 +19,10 @@ The `vibe-voice` command does the plumbing. If it is not on PATH, use
   `http://localhost:5173`.
 - No dev server (plain HTML/JS)? Skip this and use `--dir <folder>` in step 2.
 
+- Not a web app (a desktop program, a game window, a GUI in a container)? Start it so it
+  is visible on this computer's desktop and use `--screen` in step 2 instead of
+  `--target`: the user then watches the desktop as live video on their link.
+
 ## 2. Start recording
 
 Run in the background (it keeps running for the whole session):

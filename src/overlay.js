@@ -138,7 +138,29 @@
     return clear(b) ? '#fff' : b;
   }
 
+  // Screen mode: the frame is the computer's desktop, fetched from the server.
+  async function captureScreen(paused) {
+    try {
+      const r = await fetch(API + '/screen/latest?t=' + Date.now());
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const bmp = await createImageBitmap(await r.blob());
+      const scale = Math.min(1, 1600 / bmp.width);
+      const c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * scale);
+      c.height = Math.round(bmp.height * scale);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      const shot = { at: Date.now(), url: 'desktop', dataUrl: c.toDataURL('image/jpeg', 0.8), paused };
+      shots.push(shot);
+      if (shots.length > cfg.keep + 1) shots = shots.slice(-(cfg.keep + 1));
+      return shot;
+    } catch (e) {
+      console.warn('[vibe-voice] screen frame failed', e);
+      return null;
+    }
+  }
+
   async function capture(paused = false) {
+    if (cfg.screen) return captureScreen(paused);
     if (capturing) return capturing;
     const lib = window.modernScreenshot;
     if (!lib) return null;
@@ -262,6 +284,7 @@
   async function pause() {
     if (mode !== 'recording') return;
     mode = 'paused';
+    window.__vibePaused = true;
     stopTimer();
     setPill('off', 'Paused');
     pill.classList.add('hide');
@@ -276,6 +299,7 @@
   }
 
   function resume() {
+    window.__vibePaused = false;
     stopListening();
     if (playTimer) playBtn.onclick();
     panel.classList.add('hide');
