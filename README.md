@@ -43,7 +43,7 @@ vibe-voice wait                          # blocks until you send feedback, print
 vibe-voice fixed "Button is blue now"    # browser shows this and reloads
 ```
 
-Options for `start`: `--port 4400`, `--key Space` (use `Backquote` if your app needs
+Options for `start`: `--port 4400`, `--tailscale`, `--public-url <url>`, `--key Space` (use `Backquote` if your app needs
 space, e.g. a game), `--interval 5` seconds between screenshots, `--keep 12` screenshots
 kept, `--send 6` sent by default (you can tap thumbnails to add or drop some).
 
