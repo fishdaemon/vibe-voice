@@ -289,7 +289,9 @@ async function cmdRecordGodot(args) {
   const raw = path.join(dd, 'godot-raw.avi');
   fs.rmSync(raw, { force: true });
   const [bin, ...pre] = godot.split(' ');
-  const gargs = [...pre, '--path', project, '--write-movie', raw, '--fixed-fps', String(fps), '--quit-after', String(Math.round(fps * seconds))];
+  // --disable-vsync: with vsync on, a window that is behind others or on another screen is
+  // throttled to about a frame a second, so a recording took ~30x as long as the game.
+  const gargs = [...pre, '--path', project, '--disable-vsync', '--write-movie', raw, '--fixed-fps', String(fps), '--quit-after', String(Math.round(fps * seconds))];
   if (args.resolution) gargs.push('--resolution', String(args.resolution));
   if (args.scene) gargs.push(String(args.scene));
   console.log(`Running: ${bin} ${gargs.join(' ')}`);

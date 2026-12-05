@@ -35,6 +35,7 @@
     background: rgba(20,20,24,.88); color: #fff; border-radius: 999px; padding: 6px 6px 6px 12px;
     font-size: 13px; box-shadow: 0 4px 18px rgba(0,0,0,.3); backdrop-filter: blur(6px); user-select: none;
     max-width: calc(100vw - 28px); }
+  .pill.top { top: 14px; bottom: auto; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: #ff3b30; flex: none; animation: blink 1.4s infinite; }
   .dot.off { background: #8e8e93; animation: none; }
   .dot.work { background: #ffcc00; }
@@ -113,6 +114,7 @@
   function mount() {
     if (!document.body) return requestAnimationFrame(mount);
     document.body.appendChild(host);
+    if (cfg.video) pill.classList.add('top'); // the player's controls run along the bottom
   }
   mount();
 
@@ -283,7 +285,7 @@
     } else if (lastStatus && lastStatus.state === 'sent') {
       setPill('work', 'Sent. Waiting for Claude…');
     } else if (mode === 'recording') {
-      if (cfg.video) setPill('off', isTouch ? 'Pause to talk' : `${keyName} to pause and talk`);
+      if (cfg.video) setPill('off', isTouch ? 'Talk to give feedback' : `${keyName} to talk`);
       else setPill('rec', isTouch ? 'REC' : `REC · ${keyName} to talk`);
     } else {
       setPill('off', 'Paused');
