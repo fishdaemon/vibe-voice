@@ -11,7 +11,7 @@ their words plus frames from the ~30 seconds before the pause, fix it, record ag
 they watch the new video. Rinse and repeat.
 
 The `vibe-voice` command does the plumbing. If it is not on PATH, use
-`node ~/src/vibe-voice/src/cli.js` in its place.
+`~/.local/bin/vibe-voice` in its place.
 
 ## 1. Record
 

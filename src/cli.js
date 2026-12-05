@@ -482,6 +482,19 @@ function cmdDoctor() {
       console.log('      On your phone: install the Tailscale app and log in with the same account.');
     }
   }
+  // Recording tools: only needed for some kinds of project, so not counted as problems.
+  const has = (cmd, a = ['--version']) => {
+    try {
+      execFileSync(cmd, a, { stdio: 'ignore', timeout: 15000 });
+      return true;
+    } catch (e) {
+      return e.code !== 'ENOENT' && e.status != null;
+    }
+  };
+  console.log('  Recording tools:');
+  console.log(has('ffmpeg', ['-version']) ? '    ✓ ffmpeg' : '    – ffmpeg missing (needed to record Godot games; makes web recordings phone-friendly). Install: sudo apt install ffmpeg');
+  console.log(findGodot() ? '    ✓ Godot' : '    – Godot not on PATH (only needed for Godot games; or set VIBE_VOICE_GODOT=/path/to/godot)');
+  console.log(resolvePlaywright() ? '    ✓ Playwright' : '    – Playwright missing (only needed to record web apps). Install: npm install -g playwright && npx playwright install chromium');
   console.log(problems ? `\n  ${problems} thing(s) to fix.` : '\n  All set. Say "vibe test" in Claude Code.');
   process.exit(problems ? 1 : 0);
 }
@@ -492,8 +505,7 @@ function cmdInstallSkill(args) {
   const dest = path.join(destRoot, 'vibe-test');
   fs.mkdirSync(dest, { recursive: true });
   for (const f of fs.readdirSync(src)) fs.copyFileSync(path.join(src, f), path.join(dest, f));
-  console.log(`Installed the vibe-test skill to ${dest}`);
-  console.log('In Claude Code, just say "vibe test".');
+  console.log(`Skill: ${dest}`);
 }
 
 function help() {

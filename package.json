@@ -10,7 +10,8 @@
     "src",
     "skills",
     "README.md",
-    "INSTALL.md"
+    "INSTALL.md",
+    "install.sh"
   ],
   "scripts": {
     "test": "node --test test/*.test.js"

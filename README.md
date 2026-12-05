@@ -22,15 +22,18 @@ desktop live (`start --screen`); see below.
 
 ## Install
 
-Paste this to Claude Code on your computer:
+Give Claude Code the repo URL:
 
-> Install vibe-voice: follow INSTALL.md in https://github.com/fishdaemon/vibe-voice
+> Set up https://github.com/fishdaemon/vibe-voice
 
-Claude clones it, installs the command and the skill, then runs `vibe-voice doctor` and
-either fixes what's missing (like installing Tailscale) or tells you the one thing only you
-can do (log in to Tailscale, turn on HTTPS in its admin console).
+Claude reads [INSTALL.md](INSTALL.md), runs the installer, and tells you the few things only
+you can do (log in to Tailscale, turn on HTTPS for your tailnet).
 
-By hand: `npm install && npm link && vibe-voice install-skill && vibe-voice doctor`.
+Or by hand:
+
+```bash
+git clone https://github.com/fishdaemon/vibe-voice ~/src/vibe-voice && ~/src/vibe-voice/install.sh
+```
 
 Then in Claude Code, in any project: **"vibe test"**.
 
