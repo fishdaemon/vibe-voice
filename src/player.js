@@ -11,12 +11,14 @@ export const PLAYER_HTML = `<!doctype html>
   #v { width: 100vw; height: 100vh; object-fit: contain; display: block; background: #000; }
   #msg { position: fixed; left: 0; right: 0; top: 42%; text-align: center; padding: 0 24px; pointer-events: none; }
   #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 6px;
-         padding: 8px 150px 10px 10px; background: linear-gradient(transparent, rgba(0,0,0,.75)); }
+         padding: 8px 10px 10px 10px; background: linear-gradient(transparent, rgba(0,0,0,.75)); }
   #bar button { border: 0; border-radius: 999px; background: rgba(255,255,255,.92); color: #000;
                 font: 600 14px system-ui; padding: 8px 12px; min-width: 44px; touch-action: manipulation; flex: none; }
   #bar button:active { transform: scale(.95); }
   #seek { flex: 1; min-width: 60px; accent-color: #0a84ff; height: 28px; }
   #time { color: #fff; font: 12px ui-monospace, monospace; white-space: nowrap; flex: none; }
+  #snd.ask { background: #ffd60a; animation: nudge 1.2s ease-in-out 3; }
+  @keyframes nudge { 50% { transform: scale(1.12); } }
   #snd.on { background: rgba(255,255,255,.35); color: #fff; }
 </style></head>
 <body>
@@ -42,8 +44,19 @@ export const PLAYER_HTML = `<!doctype html>
   const toggle = () => { if (v.paused || v.ended) v.play().catch(() => {}); else v.pause(); };
   const jump = (d) => { v.currentTime = Math.min(Math.max(0, v.currentTime + d), (v.duration || 0) - 0.1); };
   const showPlay = () => { pp.textContent = v.paused ? '▶' : '⏸'; };
-  // Browsers only autoplay muted videos, so it starts muted; the Sound button turns it on.
-  const showSnd = () => { snd.textContent = v.muted ? '🔇 Sound' : '🔊'; snd.classList.toggle('on', !v.muted); };
+  // Browsers often only autoplay muted videos. Once sound has been turned on it is remembered and
+  // tried again after each reload; if the browser refuses, the Sound button asks for a tap.
+  const showSnd = () => {
+    snd.textContent = v.muted ? '🔇 Tap for sound' : '🔊';
+    snd.classList.toggle('on', !v.muted);
+    if (!v.muted) snd.classList.remove('ask');
+  };
+  const wantSound = () => { try { return localStorage.getItem('vibe-sound') === '1'; } catch { return false; } };
+  const keepSound = (on) => { try { localStorage.setItem('vibe-sound', on ? '1' : '0'); } catch {} };
+  if (wantSound()) {
+    v.muted = false;
+    v.play().catch(() => { v.muted = true; snd.classList.add('ask'); v.play().catch(() => {}); });
+  }
   let dragging = false;
   const showTime = () => {
     time.textContent = mmss(v.currentTime) + ' / ' + mmss(v.duration);
@@ -53,7 +66,11 @@ export const PLAYER_HTML = `<!doctype html>
   pp.onclick = toggle;
   $('back').onclick = () => jump(-10);
   $('fwd').onclick = () => jump(10);
-  snd.onclick = () => { v.muted = !v.muted; if (!v.muted) { v.volume = 1; if (v.paused) v.play().catch(() => {}); } };
+  snd.onclick = () => {
+    v.muted = !v.muted;
+    keepSound(!v.muted);
+    if (!v.muted) { v.volume = 1; if (v.paused) v.play().catch(() => {}); }
+  };
   v.addEventListener('click', toggle);
   seek.addEventListener('input', () => {
     dragging = true;
