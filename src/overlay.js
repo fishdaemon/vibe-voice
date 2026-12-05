@@ -52,8 +52,11 @@
   .head b { flex: 1; font-size: 15px; }
   .x { background: none; border: 0; color: #aaa; font-size: 20px; cursor: pointer; padding: 0 4px; }
   .viewer { position: relative; background: #000; border-radius: 10px; overflow: hidden; height: min(42vh, 320px); display:flex; align-items:center; justify-content:center; }
-  .viewer img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+  .viewer img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; user-select: none; -webkit-user-drag: none; pointer-events: none; }
+  .viewer { user-select: none; -webkit-user-select: none; }
   .viewer .ts { position: absolute; left: 8px; top: 6px; font-size: 11px; background: rgba(0,0,0,.6); padding: 2px 6px; border-radius: 6px; }
+  .viewer .ink { position: absolute; touch-action: none; cursor: crosshair; }
+  .viewer .undo { position: absolute; right: 8px; bottom: 6px; border: 0; border-radius: 6px; background: rgba(255,255,255,.9); font-size: 12px; padding: 3px 8px; cursor: pointer; }
   .viewer .play { position: absolute; right: 8px; top: 6px; border: 0; border-radius: 6px; background: rgba(255,255,255,.9); font-size: 12px; padding: 3px 8px; cursor: pointer; }
   .strip { display: flex; gap: 6px; overflow-x: auto; padding: 8px 0 4px; }
   .thumb { position: relative; flex: none; width: 72px; height: 48px; border-radius: 6px; overflow: hidden; cursor: pointer;
@@ -78,9 +81,9 @@
 </div>
 <div class="panel hide">
   <div class="head"><b>What's wrong?</b><button class="x" title="Cancel (Esc)">✕</button></div>
-  <div class="viewer"><img alt=""><span class="ts"></span><button class="play">▶ replay</button></div>
+  <div class="viewer"><img alt="" draggable="false"><canvas class="ink"></canvas><span class="ts"></span><button class="play">▶ replay</button><button class="undo hide">↶ undo</button></div>
   <div class="strip"></div>
-  <div class="hint">Tap screenshots to include or leave out. Highlighted ones are sent.</div>
+  <div class="hint">Draw on the picture to point at things. Tap screenshots to include or leave out; highlighted ones are sent.</div>
   <div class="listen"></div>
   <textarea placeholder="Say it, or type it…"></textarea>
   <div class="row"><button class="ghost cancel">Keep testing</button><button class="send">Send ⏎</button></div>
@@ -96,6 +99,8 @@
   const viewerImg = $('.viewer img');
   const viewerTs = $('.viewer .ts');
   const playBtn = $('.viewer .play');
+  const ink = $('.viewer .ink');
+  const undoBtn = $('.viewer .undo');
   const strip = $('.strip');
   const listenEl = $('.listen');
   const textEl = $('textarea');
@@ -315,9 +320,92 @@
       const when = s.videoTime != null ? `video ${Math.floor(s.videoTime / 60)}:${String(Math.floor(s.videoTime % 60)).padStart(2, '0')}` : `${secsAgo}s ago`;
       viewerTs.textContent = `${i + 1}/${shots.length} · ${when}${s.paused ? ' · pause' : ''}${s.selected ? '' : ' · not sent'}`;
     }
+    layoutInk();
     renderStrip();
     const el = strip.children[i];
     if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  // ---------- drawing on a frame ----------
+  // Strokes are kept per frame in 0..1 coordinates and burned into the picture on send.
+  const INK = '#ff2d55';
+  function layoutInk() {
+    const s = shots[current];
+    if (!viewerImg.naturalWidth || !s) { ink.width = ink.height = 0; undoBtn.classList.add('hide'); return; }
+    const dpr = window.devicePixelRatio || 1;
+    ink.style.left = viewerImg.offsetLeft + 'px';
+    ink.style.top = viewerImg.offsetTop + 'px';
+    ink.style.width = viewerImg.offsetWidth + 'px';
+    ink.style.height = viewerImg.offsetHeight + 'px';
+    ink.width = Math.round(viewerImg.offsetWidth * dpr);
+    ink.height = Math.round(viewerImg.offsetHeight * dpr);
+    const ictx = ink.getContext('2d');
+    ictx.clearRect(0, 0, ink.width, ink.height);
+    drawStrokes(ictx, s.strokes || [], ink.width, ink.height);
+    undoBtn.classList.toggle('hide', !(s.strokes && s.strokes.length));
+  }
+  function drawStrokes(ctx, strokes, w, h) {
+    ctx.strokeStyle = INK;
+    ctx.fillStyle = INK;
+    ctx.lineWidth = Math.max(3, w * 0.008);
+    ctx.lineCap = ctx.lineJoin = 'round';
+    for (const st of strokes) {
+      if (st.length === 1) {
+        ctx.beginPath();
+        ctx.arc(st[0][0] * w, st[0][1] * h, ctx.lineWidth, 0, Math.PI * 2);
+        ctx.fill();
+        continue;
+      }
+      ctx.beginPath();
+      st.forEach(([x, y], k) => (k ? ctx.lineTo(x * w, y * h) : ctx.moveTo(x * w, y * h)));
+      ctx.stroke();
+    }
+  }
+  viewerImg.addEventListener('load', layoutInk);
+  window.addEventListener('resize', () => { if (mode === 'paused') layoutInk(); });
+  let stroke = null;
+  const inkPoint = (e) => {
+    const r = ink.getBoundingClientRect();
+    return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
+  };
+  ink.addEventListener('pointerdown', (e) => {
+    const s = shots[current];
+    if (!s) return;
+    e.preventDefault();
+    ink.setPointerCapture(e.pointerId);
+    if (playTimer) playBtn.onclick();
+    stroke = [inkPoint(e)];
+    (s.strokes || (s.strokes = [])).push(stroke);
+    if (!s.selected) { s.selected = true; show(current); }
+    layoutInk();
+  });
+  ink.addEventListener('pointermove', (e) => {
+    if (!stroke) return;
+    e.preventDefault();
+    stroke.push(inkPoint(e));
+    layoutInk();
+  });
+  const endStroke = () => { stroke = null; };
+  ink.addEventListener('pointerup', endStroke);
+  ink.addEventListener('pointercancel', endStroke);
+  undoBtn.onclick = () => {
+    const s = shots[current];
+    if (s && s.strokes) s.strokes.pop();
+    show(current);
+  };
+  // The frame with its drawing burned in, as a JPEG data URL.
+  async function inked(s) {
+    if (!s.strokes || !s.strokes.length) return s.dataUrl;
+    const img = new Image();
+    img.src = s.dataUrl;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    drawStrokes(ctx, s.strokes, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.85);
   }
 
   let playTimer = null;
@@ -369,7 +457,7 @@
     shots.forEach((s, i) => (s.selected = i >= shots.length - cfg.send));
     show(shots.length - 1);
     startListening();
-    if (cfg.video) $('.hint').textContent = 'Say it here, or go back to Claude and say it there: it knows where you paused.';
+    if (cfg.video) $('.hint').textContent = 'Draw on the picture to point at things. Say it here, or go back to Claude and say it there: it knows where you paused.';
   }
 
   function resume() {
@@ -394,7 +482,7 @@
       viewport: { width: innerWidth, height: innerHeight, dpr: window.devicePixelRatio || 1, mobile: isTouch },
       userAgent: navigator.userAgent,
       errors: errors.slice(-30),
-      shots: chosen.map((s) => ({ at: s.at, url: s.url, dataUrl: s.dataUrl, paused: !!s.paused, videoTime: s.videoTime })),
+      shots: await Promise.all(chosen.map(async (s) => ({ at: s.at, url: s.url, dataUrl: await inked(s), paused: !!s.paused, videoTime: s.videoTime, drawn: !!(s.strokes && s.strokes.length) }))),
     };
     try {
       const r = await fetch(API + '/feedback', {

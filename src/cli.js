@@ -240,7 +240,7 @@ function toMp4(input, dd) {
   const tmp = path.join(dd, 'video.tmp.mp4');
   execFileSync(
     'ffmpeg',
-    ['-loglevel', 'error', '-y', '-i', input, '-an', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p', '-g', '15', '-movflags', '+faststart', tmp],
+    ['-loglevel', 'error', '-y', '-i', input, '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p', '-g', '15', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp],
     { stdio: ['ignore', 'ignore', 'inherit'] },
   );
   fs.renameSync(tmp, out);

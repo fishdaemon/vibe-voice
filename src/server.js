@@ -159,7 +159,7 @@ export class RoundStore {
       if (!decoded) return;
       const file = path.join(dir, `shot-${String(i + 1).padStart(2, '0')}.${decoded.ext}`);
       fs.writeFileSync(file, decoded.buf);
-      shots.push({ file, at: s.at || null, url: s.url || null, paused: !!s.paused, videoTime: s.videoTime ?? null });
+      shots.push({ file, at: s.at || null, url: s.url || null, paused: !!s.paused, videoTime: s.videoTime ?? null, drawn: !!s.drawn });
     });
 
     const record = {
@@ -249,7 +249,7 @@ export function formatRound(r) {
   lines.push('');
   for (const s of r.shots) {
     const when = s.videoTime != null ? `video ${mmss(s.videoTime)}` : s.at ? new Date(s.at).toISOString().slice(11, 19) : '?';
-    lines.push(`- ${s.file}  (${when}${s.paused ? ', at pause' : ''}${s.url && s.videoTime == null ? `, ${s.url}` : ''})`);
+    lines.push(`- ${s.file}  (${when}${s.paused ? ', at pause' : ''}${s.drawn ? ', the user drew on it in red' : ''}${s.url && s.videoTime == null ? `, ${s.url}` : ''})`);
   }
   lines.push('');
   return lines.join('\n');
