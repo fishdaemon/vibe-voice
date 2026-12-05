@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+<head><title>Demo app</title>
+<style>body{font-family:sans-serif;background:#fafafa;margin:0;padding:40px}button{font-size:20px;padding:10px 20px;background:hotpink}</style>
+</head>
+<body>
+<h1>Counter</h1>
+<p id="n">0</p>
+<button id="b">+1</button>
+<input id="txt" placeholder="type here">
+<script>
+let n=0;document.getElementById('b').onclick=()=>{n+=2;document.getElementById('n').textContent=n;console.error('oops counter went up by 2');}
+</script>
+</body>
+</html>
