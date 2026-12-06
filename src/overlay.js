@@ -69,6 +69,11 @@
   textarea { width: 100%; min-height: 84px; resize: vertical; border-radius: 10px; border: 1px solid #3a3a3c; background: #000;
     color: #fff; padding: 10px; font-size: 16px; line-height: 1.35; }
   .listen { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-size: 13px; color: #ffd60a; min-height: 18px; }
+  .lstat { flex: 1; }
+  .listen button { flex: none; border: 0; border-radius: 8px; padding: 7px 10px; font-size: 13px; font-weight: 600;
+    background: #2c2c2e; color: #fff; cursor: pointer; touch-action: manipulation; }
+  .listen .lmic.on { background: #ff453a; }
+  .frames { color: #8e8e93; font-size: 12px; min-height: 14px; }
   .row { display: flex; gap: 8px; margin-top: 10px; }
   .row button { flex: 1; border: 0; border-radius: 10px; padding: 12px; font-size: 15px; font-weight: 600; cursor: pointer; touch-action: manipulation; }
   .send { background: #0a84ff; color: #fff; }
@@ -85,7 +90,8 @@
   <div class="viewer"><img alt="" draggable="false"><canvas class="ink"></canvas><span class="ts"></span><button class="play">▶ replay</button><button class="undo hide">↶ undo</button></div>
   <div class="strip"></div>
   <div class="hint">Draw on the picture to point at things. Tap screenshots to include or leave out; highlighted ones are sent.</div>
-  <div class="listen"></div>
+  <div class="frames"></div>
+  <div class="listen"><span class="lstat"></span><button class="lmic" title="Turn the mic on or off">🎤</button><button class="lclear" title="Remove the text">Clear</button></div>
   <textarea placeholder="Say it, or type it…"></textarea>
   <div class="row"><button class="ghost cancel">Keep testing</button><button class="send">Send ⏎</button></div>
 </div>
@@ -103,7 +109,10 @@
   const ink = $('.viewer .ink');
   const undoBtn = $('.viewer .undo');
   const strip = $('.strip');
-  const listenEl = $('.listen');
+  const listenEl = $('.lstat');
+  const framesEl = $('.frames');
+  const lmicBtn = $('.lmic');
+  const lclearBtn = $('.lclear');
   const textEl = $('textarea');
   const toastEl = $('.toast');
 
@@ -294,6 +303,7 @@
 
   // ---------- pause / talk ----------
   let current = -1;
+  let framesReady = Promise.resolve();
   let pausedAt = null;
   window.__vibeTalk = () => pause();
   function renderStrip() {
@@ -442,24 +452,31 @@
     pill.classList.add('hide');
     panel.classList.remove('hide');
     textEl.value = '';
-    listenEl.textContent = cfg.video ? 'Getting the frames before this moment…' : 'Taking a screenshot…';
-    if (cfg.video) {
-      const v = mainVideo();
-      v.pause();
-      pausedAt = v.currentTime;
-      shots = await videoFrames(v, pausedAt);
-      // Tell the server where we paused, so feedback given in chat can use it too.
-      fetch(API + '/pause', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ videoTime: pausedAt, shots, userAgent: navigator.userAgent }),
-      }).catch(() => {});
-    } else await capture(true);
-    // Select the most recent N frames (the pause frame is the newest).
-    shots.forEach((s, i) => (s.selected = i >= shots.length - cfg.send));
-    show(shots.length - 1);
+    // Listen right away, inside the tap, so nothing said is lost. The frames are
+    // collected alongside; Send waits for them if they are not done yet.
     startListening();
     if (cfg.video) $('.hint').textContent = 'Draw on the picture to point at things. Say it here, or go back to Claude and say it there: it knows where you paused.';
+    framesEl.textContent = cfg.video ? 'Getting the frames before this moment…' : 'Taking a screenshot…';
+    framesReady = (async () => {
+      if (cfg.video) {
+        const v = mainVideo();
+        v.pause();
+        pausedAt = v.currentTime;
+        shots = await videoFrames(v, pausedAt);
+        // Tell the server where we paused, so feedback given in chat can use it too.
+        fetch(API + '/pause', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ videoTime: pausedAt, shots, userAgent: navigator.userAgent }),
+        }).catch(() => {});
+      } else await capture(true);
+      // Select the most recent N frames (the pause frame is the newest).
+      shots.forEach((s, i) => (s.selected = i >= shots.length - cfg.send));
+      framesEl.textContent = '';
+      if (mode === 'paused') show(shots.length - 1);
+    })().catch((e) => {
+      framesEl.textContent = 'Could not get the pictures: ' + e.message;
+    });
   }
 
   function resume() {
@@ -476,6 +493,7 @@
     stopListening();
     mode = 'sending';
     listenEl.textContent = 'Sending…';
+    await framesReady;
     const chosen = shots.filter((s) => s.selected);
     const body = {
       text: textEl.value.trim(),
@@ -510,6 +528,8 @@
   let rec = null;
   let listening = false;
   let baseText = '';
+  let skip = 0; // results before this index were cleared by the user
+  let heard = 0; // how many results this stretch of listening has produced
 
   function startListening() {
     if (!SR) {
@@ -524,16 +544,22 @@
       return;
     }
     baseText = textEl.value ? textEl.value.trim() + ' ' : '';
-    rec = new SR();
+    skip = 0;
+    const mine = (rec = new SR());
     rec.continuous = true;
     rec.interimResults = true;
     rec.lang = navigator.language || 'en-US';
     listening = true;
+    showMic();
     listenEl.textContent = isTouch ? '🎙 Listening… tap Send when done.' : `🎙 Listening… press ${keyName} to send, Esc to cancel.`;
     rec.onresult = (ev) => {
+      // Results that arrive after the mic was turned off, or after the user
+      // started editing, must not put text back.
+      if (rec !== mine || !listening) return;
+      heard = ev.results.length;
       let finalText = '';
       let interim = '';
-      for (let i = 0; i < ev.results.length; i++) {
+      for (let i = skip; i < ev.results.length; i++) {
         const r = ev.results[i];
         if (r.isFinal) finalText += r[0].transcript;
         else interim += r[0].transcript;
@@ -541,18 +567,22 @@
       textEl.value = (baseText + finalText + interim).replace(/\s+/g, ' ').trimStart();
     };
     rec.onerror = (ev) => {
+      if (rec !== mine) return;
       if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
         listening = false;
-        listenEl.textContent = 'Microphone blocked. Type instead, or allow the mic and press Talk again.';
-      } else if (ev.error === 'no-speech') {
+        showMic();
+        listenEl.textContent = 'Microphone blocked. Type instead, or allow the mic and tap 🎤.';
+      } else if (ev.error === 'no-speech' || ev.error === 'aborted') {
         // Chrome gives up after a few silent seconds; onend restarts it.
       } else {
         listenEl.textContent = 'Speech error: ' + ev.error + '. You can type instead.';
       }
     };
     rec.onend = () => {
-      if (listening && mode === 'paused') {
+      if (rec === mine && listening && mode === 'paused') {
         baseText = textEl.value ? textEl.value.trim() + ' ' : '';
+        skip = 0;
+        heard = 0;
         try {
           rec.start();
         } catch {}
@@ -561,26 +591,57 @@
     try {
       rec.start();
     } catch (e) {
+      listening = false;
+      showMic();
       listenEl.textContent = 'Could not start the mic: ' + e.message;
     }
   }
 
   function stopListening() {
     listening = false;
+    showMic();
     if (rec) {
-      try {
-        rec.stop();
-      } catch {}
+      const old = rec;
       rec = null;
+      try {
+        old.abort(); // not stop(): stop() still delivers one last result
+      } catch {}
     }
   }
 
-  // User typing into the box stops dictation so it doesn't overwrite edits.
-  textEl.addEventListener('keydown', (e) => {
-    if (listening && e.key.length === 1) {
+  function showMic() {
+    lmicBtn.classList.toggle('on', listening);
+    lmicBtn.textContent = listening ? '🎤 on' : '🎤 off';
+    lmicBtn.style.display = SR && window.isSecureContext ? '' : 'none';
+  }
+  showMic();
+
+  // The user owns the text box: as soon as they touch it, dictation stops writing
+  // into it, so what they delete stays deleted. 🎤 turns dictation back on, and it
+  // then adds to whatever is in the box.
+  function userEdits() {
+    if (!listening) return;
+    stopListening();
+    listenEl.textContent = 'Mic off while you edit. Tap 🎤 to keep talking.';
+  }
+  textEl.addEventListener('pointerdown', userEdits);
+  textEl.addEventListener('beforeinput', userEdits);
+  textEl.addEventListener('input', userEdits);
+
+  lmicBtn.onclick = () => {
+    if (listening) {
       stopListening();
-      listenEl.textContent = 'Editing. Ctrl/⌘+Enter to send.';
-    }
+      listenEl.textContent = 'Mic off. Tap 🎤 to talk again.';
+    } else startListening();
+  };
+
+  lclearBtn.onclick = () => {
+    textEl.value = '';
+    baseText = '';
+    skip = heard; // drop what was already heard in this stretch of listening
+  };
+
+  textEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       send();
